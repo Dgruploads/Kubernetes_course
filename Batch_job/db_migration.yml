@@ -1,0 +1,50 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: db-migration-job
+  namespace: batch-job
+spec:
+  completions: 1
+  backoffLimit: 2
+  activeDeadlineSeconds: 120
+  template:
+    metadata:
+      labels:
+        job: db-migration
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: psql-migrator
+          image: postgres:16-alpine
+          env:
+            - name: PGHOST
+              value: orders-db.batch-job.svc.cluster.local
+            - name: PGPORT
+              value: "5432"
+            - name: PGDATABASE
+              value: shop_db
+            - name: PGUSER
+              value: app_user
+            - name: PGPASSWORD
+              value: app_secret
+          command:
+            - sh
+            - -c
+            - |
+              set -e
+              echo "Waiting for PostgreSQL at $PGHOST:$PGPORT..."
+              until pg_isready -h "$PGHOST" -p "$PGPORT" -U "$PGUSER" -d "$PGDATABASE" >/dev/null 2>&1; do
+                sleep 2
+              done
+
+              echo "PostgreSQL is ready. Executing migration script..."
+              psql -v ON_ERROR_STOP=1 -f /migrations/migrate.sql
+              echo "Migration completed cleanly."
+          volumeMounts:
+            - name: sql-scripts
+              mountPath: /migrations
+              readOnly: true
+      volumes:
+        - name: sql-scripts
+          configMap:
+            name: migration-scripts

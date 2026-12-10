@@ -1,0 +1,91 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: postgres-s3-backup
+  namespace: crondemo
+spec:
+  schedule: "*/2 * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 2
+  startingDeadlineSeconds: 120
+  jobTemplate:
+    metadata:
+      labels:
+        job: postgres-s3-backup
+    spec:
+      backoffLimit: 1
+      template:
+        metadata:
+          labels:
+            job: postgres-s3-backup
+        spec:
+          restartPolicy: Never
+          volumes:
+            - name: backup-staging
+              emptyDir: {}
+          containers:
+            - name: pg-dumper
+              image: postgres:16-alpine
+              env:
+                - name: PGHOST
+                  value: orders-db.crondemo.svc.cluster.local
+                - name: PGPORT
+                  value: "5432"
+                - name: PGDATABASE
+                  value: shop_db
+                - name: PGUSER
+                  value: app_user
+                - name: PGPASSWORD
+                  value: app_secret
+              command:
+                - sh
+                - -c
+                - |
+                  set -eu
+                  STAMP=$(date -u +"%Y%m%dT%H%M%SZ")
+                  OUT_FILE="/dump/${PGDATABASE}-${STAMP}.sql.gz"
+                  echo "[$(date -u)] Dumping $PGDATABASE to $OUT_FILE..."
+                  pg_dump -h "$PGHOST" -p "$PGPORT" -U "$PGUSER" -d "$PGDATABASE" | gzip -c > "$OUT_FILE"
+                  test -s "$OUT_FILE"
+                  echo "$OUT_FILE" > /dump/latest_backup.path
+                  echo "[$(date -u)] Dump complete ($(wc -c < "$OUT_FILE") bytes)."
+              volumeMounts:
+                - name: backup-staging
+                  mountPath: /dump
+
+            - name: s3-uploader
+              image: amazon/aws-cli:2.17.0
+              env:
+                - name: S3_BUCKET
+                  value: s3://dgruploads-cron-demo
+                - name: AWS_REGION
+                  value: ap-southeast-2
+                - name: S3_folder_name
+                  value: postgres_backup
+              envFrom:
+                - secretRef:
+                    name: aws-s3-creds
+              command:
+                - sh
+                - -c
+                - |
+                  set -eu
+                  echo "[$(date -u)] Waiting for dump artifact..."
+                  for i in $(seq 1 30); do
+                    if [ -f /dump/latest_backup.path ]; then
+                      break
+                    fi
+                    sleep 2
+                  done
+                  FILE_PATH=$(cat /dump/latest_backup.path)
+                  FILE_NAME=$(basename "$FILE_PATH")
+                  DEST_URI="${S3_BUCKET}/${S3_folder_name}/${FILE_NAME}"
+
+                  echo "[$(date -u)] Uploading $FILE_PATH to $DEST_URI..."
+                  aws s3 cp "$FILE_PATH" "$DEST_URI" --region "$AWS_REGION"
+                  aws s3 ls "$DEST_URI" --region "$AWS_REGION"
+                  echo "[$(date -u)] Uploaded and verified in S3."
+              volumeMounts:
+                - name: backup-staging
+                  mountPath: /dump

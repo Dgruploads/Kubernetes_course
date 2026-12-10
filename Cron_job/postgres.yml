@@ -1,0 +1,42 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: orders-db
+  namespace: crondemo
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: orders-db
+  template:
+    metadata:
+      labels:
+        app: orders-db
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:16-alpine
+          env:
+            - name: POSTGRES_DB
+              value: shop_db
+            - name: POSTGRES_USER
+              value: app_user
+            - name: POSTGRES_PASSWORD
+              value: app_secret
+          ports:
+            - containerPort: 5432
+          lifecycle:
+            postStart:
+              exec:
+                command:
+                  - sh
+                  - -c
+                  - |
+                    until pg_isready -U app_user -d shop_db >/dev/null 2>&1; do sleep 1; done
+                    psql -U app_user -d shop_db -c "CREATE TABLE IF NOT EXISTS orders (order_id SERIAL PRIMARY KEY, customer_email TEXT NOT NULL, amount_inr NUMERIC(10,2) NOT NULL);"
+                    psql -U app_user -d shop_db -c "INSERT INTO orders (customer_email, amount_inr) SELECT 'user' || g || '@example.com', (g * 250)::numeric(10,2) FROM generate_series(1, 3) g ON CONFLICT DO NOTHING;"
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "app_user", "-d", "shop_db"]
+            initialDelaySeconds: 5
+            periodSeconds: 5

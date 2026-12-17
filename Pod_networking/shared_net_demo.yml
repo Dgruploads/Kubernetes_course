@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: shared-netns
+  namespace: netdemo
+spec:
+  containers:
+    - name: web
+      image: nginx:1.27-alpine
+      ports:
+        - containerPort: 80
+    - name: probe
+      image: curlimages/curl:8.10.1
+      command: ["sleep", "3600"]
